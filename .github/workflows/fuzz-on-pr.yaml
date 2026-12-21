@@ -1,13 +1,11 @@
 name: Fuzz Testing on PR
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
-  pull-requests: write
-  issues: write
 
 jobs:
   quick-fuzz-test:
@@ -18,9 +16,7 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-        
+
       - name: Set up Go
         uses: actions/setup-go@4a3601121dd01d1626a1e23e37211e3254c1c06c # v6.4.0
         with:
@@ -71,108 +67,29 @@ jobs:
             fi
           done
           
-      - name: Create PR comment with results
+      - name: Write results to job summary
         if: always()
-        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8.0.0
-        with:
-          script: |
-            const fs = require('fs');
-            
-            let comment = `## 🔍 Fuzz Testing Results\n\n`;
-            
-            const fuzzTests = ['FuzzIsValidEmail', 'FuzzIsValidUUID', 'FuzzIsValidURL'];
-            let allPassed = true;
-            
-            for (const test of fuzzTests) {
-              const logFile = `${test}-pr.log`;
-              
-              if (fs.existsSync(logFile)) {
-                const content = fs.readFileSync(logFile, 'utf8');
-                const hasFail = content.includes('FAIL');
-                
-                if (hasFail) {
-                  allPassed = false;
-                  comment += `❌ **${test}**: Found potential issues\n`;
-                  
-                  // Extract relevant failure information
-                  const lines = content.split('\n');
-                  const failLines = lines.filter(line => 
-                    line.includes('FAIL') || line.includes('panic') || line.includes('ERROR')
-                  );
-                  
-                  if (failLines.length > 0) {
-                    comment += `<details>\n<summary>View failure details</summary>\n\n\`\`\`\n`;
-                    comment += failLines.slice(0, 10).join('\n'); // Limit to first 10 lines
-                    comment += `\n\`\`\`\n</details>\n\n`;
-                  }
-                } else {
-                  comment += `✅ **${test}**: Passed (15 seconds)\n`;
-                  
-                  // Extract execution statistics
-                  const executedMatch = content.match(/executed (\d+) inputs/);
-                  if (executedMatch) {
-                    comment += `   - Executed ${executedMatch[1]} inputs\n`;
-                  }
-                }
-              } else {
-                comment += `⚠️ **${test}**: No log file found\n`;
-              }
-            }
-            
-            comment += `\n---\n`;
-            
-            if (allPassed) {
-              comment += `🎉 All fuzz tests passed! The changes don't introduce any obvious issues.\n\n`;
-              comment += `**Note:** This was a quick 15-second fuzz test. More extensive testing runs on the main branch.`;
-            } else {
-              comment += `⚠️ Some fuzz tests found potential issues. Please review the failures above.\n\n`;
-              comment += `**Action Required:**\n`;
-              comment += `1. Analyze the failure details\n`;
-              comment += `2. Fix any legitimate issues\n`;
-              comment += `3. Test your changes locally with: \`go test -fuzz=FuzzIsValid* ./validation/validationhelper/\`\n`;
-              comment += `4. Push updates to re-run the tests`;
-            }
-            
-            // Find and delete previous Fuzz Testing Results comments
-            try {
-              const comments = await github.rest.issues.listComments({
-                issue_number: context.issue.number,
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-              });
-              
-              const fuzzComments = comments.data.filter(comment => 
-                comment.body.includes('🔍 Fuzz Testing Results') && 
-                comment.user.type === 'Bot'
-              );
-              
-              for (const oldComment of fuzzComments) {
-                await github.rest.issues.deleteComment({
-                  owner: context.repo.owner,
-                  repo: context.repo.repo,
-                  comment_id: oldComment.id
-                });
-                console.log(`Deleted previous fuzz comment: ${oldComment.id}`);
-              }
-            } catch (error) {
-              console.warn('Failed to delete previous comments:', error.message);
-            }
-            
-            // Post new comment to PR
-            try {
-              await github.rest.issues.createComment({
-                issue_number: context.issue.number,
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                body: comment
-              });
-              console.log('Successfully posted PR comment');
-            } catch (error) {
-              console.error('Failed to post PR comment:', error.message);
-              console.log('Comment content:', comment);
-              throw error;
-            }
-            
+        run: |
+          {
+            echo "## Fuzz Testing Results"
+            echo ""
+            for fuzz_func in FuzzIsValidEmail FuzzIsValidUUID FuzzIsValidURL; do
+              log="${fuzz_func}-pr.log"
+              if [ ! -f "$log" ]; then
+                echo "- **${fuzz_func}**: no log file found"
+              elif grep -q "FAIL" "$log"; then
+                echo "- **${fuzz_func}**: found potential issues"
+                echo ""
+                echo '```'
+                grep -E "FAIL|panic|ERROR" "$log" | head -10
+                echo '```'
+                echo ""
+              else
+                echo "- **${fuzz_func}**: passed"
+              fi
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Fail if issues found
         if: env.FUZZ_ISSUES == 'true'
         run: |
